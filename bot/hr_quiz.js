@@ -1,4 +1,4 @@
-const scriptName = "인사퀴즈";
+const scriptName = "퀴즈봇";   // 인사(슈슈봇)·K리그(춘삼봇) 주제별 퀴즈 (방마다 주제 등록)
 
 /* =========================================================
  * 설정
@@ -13,27 +13,54 @@ var CONFIG = {
     "블랙 / 바이오 / 서울 / 9",
     "틸몬/제조/경기/5"
   ],
-  QUIZ_HOURS: [9, 10, 11, 12, 13, 14, 15, 16, 17, 18],  // 매시 정각 출제
-  WEEKDAYS_ONLY: true,        // true: 월~금만 출제
   POST_WINDOW_MIN: 30,        // 정각을 놓쳤을 때 몇 분 안에는 늦게라도 출제
   REVEAL_AFTER_MIN: 50,       // 출제 후 이 시간 동안 정답자 없으면 정답 공개
-  POINTS: 10,                 // 정답 점수
+  POINTS: 10,                 // 정답 점수 (주제별 points에 없는 난이도일 때)
   YEARLY_RESET: true,         // true: 새해가 되면 '올해의 퀴즈왕' 발표 후 점수 초기화
   ANNOUNCE_HOUR: 9,           // 새해 첫날 발표 시각 (이 시각 이후 첫 확인 때 발표)
   CHECK_INTERVAL_MS: 20000,
 
-  // ── 온라인 문제은행 (GitHub, 매주 자동 업데이트) ──
-  BANK_URL: "https://raw.githubusercontent.com/jinwooLee1985/shushu-hr-quiz/main/quiz_bank.json",
   BANK_RELOAD_MIN: 180,       // 문제은행 다시 불러오는 주기(분). 실패하면 마지막으로 받은 문제 사용
 
   // ── 정답 기록 (봇 폰에 저장) ──
-  LOG_DIR: "/sdcard/msgbot/quiz",   // quiz_log.csv(정답 기록), quiz_stats.csv(문제별 통계) 저장 위치
+  LOG_DIR: "/sdcard/msgbot/quiz",   // 주제별 CSV(quiz_log.csv, kleague_log.csv 등) 저장 위치
   LOG_KEEP: 300,              // 앱 내부에 보관할 최근 기록 수 (/정답기록용)
 
-  // ── 출제 구성 ──
-  GEN_RATIO: 0.35,            // 계산형(자동 생성) 문제 비율
-  RECENT_NO_REPEAT: 20        // 최근 출제한 N문제는 다시 내지 않음
+  RECENT_NO_REPEAT: 20        // 최근 출제한 N문제는 다시 내지 않음 (주제별)
 };
+
+/* =========================================================
+ * 주제 (방마다 하나의 주제로 등록: /퀴즈등록 인사 · /퀴즈등록 K리그)
+ *  bot      : 그 방에서 쓰는 봇 이름 (출제 문구에 표시)
+ *  key      : 저장 키 앞부분. 인사는 기존 "quiz/" 그대로 → 기존 점수·기록 유지
+ *  genRatio : 계산형(자동 생성) 문제 비율. 인사 전용 공식이라 다른 주제는 0
+ *  builtin  : 온라인 문제은행을 못 받을 때 봇 내장 문제(QUIZ) 사용 여부
+ *  file     : CSV 파일 이름 앞부분 (예: quiz → quiz_log.csv, quiz_stats.csv)
+ *  points   : 난이도별 정답 점수 (없는 난이도는 CONFIG.POINTS)
+ *  hardRatio: 문제은행에서 고를 때 "최상" 난이도를 뽑을 확률. 0이면 최상 문제를 따로 챙기지 않음
+ *             (최상 문제는 이 확률로만 나오고 일반 출제에서는 빠짐. O/X 최상은 찍기 방지로 어려움 점수)
+ * ========================================================= */
+var TOPICS = {
+  hr: {
+    bot: "슈슈봇", name: "인사퀴즈", key: "quiz/", file: "quiz",
+    bankUrl: "https://raw.githubusercontent.com/jinwooLee1985/shushu-hr-quiz/main/quiz_bank.json",
+    hours: [9, 10, 11, 12, 13, 14, 15, 16, 17, 18], weekdaysOnly: true,
+    genRatio: 0.35, builtin: true,
+    points: { "쉬움": 10, "보통": 20, "어려움": 30, "최상": 50 },
+    hardRatio: 0.15          // 계산형 35%를 뺀 나머지 중 15% → 전체 출제의 약 10%
+  },
+  kl: {
+    bot: "춘삼봇", name: "K리그퀴즈", key: "kl/", file: "kleague",
+    bankUrl: "https://raw.githubusercontent.com/jinwooLee1985/shushu-hr-quiz/main/kleague_bank.json",
+    hours: [9, 10, 11, 12, 13, 14, 15, 16, 17, 18], weekdaysOnly: true,   // 방 성격에 맞게 조정
+    genRatio: 0, builtin: false,
+    points: { "쉬움": 10, "보통": 10, "어려움": 10 },
+    hardRatio: 0
+  }
+};
+// /퀴즈등록 뒤에 쓰는 말 → 주제 (소문자·공백 제거 후 비교)
+var TOPIC_ALIAS = { "인사": "hr", "인사퀴즈": "hr", "hr": "hr", "k리그": "kl", "k리그퀴즈": "kl", "kl": "kl", "kleague": "kl", "축구": "kl" };
+var DEFAULT_TOPIC = "hr";
 
 /* 연도별 최저임금 — 매년 8월 고시되면 한 줄 추가 */
 var MIN_WAGE = {
@@ -419,20 +446,45 @@ var QUIZ = [
 if (!String.prototype.repeat) {
   String.prototype.repeat = function (n) { var s = ""; for (var i = 0; i < n; i++) s += this; return s; };
 }
-var DB = {
-  ROOMS: "quiz/rooms", USED: "quiz/used", POSTED: "quiz/posted",
-  ACTIVE: "quiz/active/", SCORE: "quiz/score/", COUNT: "quiz/count",
-  SCORE_YEAR: "quiz/scoreYear/", HALL: "quiz/hall/",
-  BANK: "quiz/bank", BANK_AT: "quiz/bankAt", BANK_VER: "quiz/bankVer", RECENT: "quiz/recent",
-  LOG: "quiz/log", STATS: "quiz/stats"
-};
-var quizRooms = loadJSON(DB.ROOMS, []);
+// 주제별 저장 키 (인사 = 기존 "quiz/..." 키 그대로)
+function dbk(t) {
+  var p = TOPICS[t].key;
+  return {
+    ROOMS: p + "rooms", USED: p + "used", POSTED: p + "posted",
+    ACTIVE: p + "active/", SCORE: p + "score/", COUNT: p + "count",
+    SCORE_YEAR: p + "scoreYear/", HALL: p + "hall/",
+    BANK: p + "bank", BANK_AT: p + "bankAt", BANK_VER: p + "bankVer", RECENT: p + "recent",
+    LOG: p + "log", STATS: p + "stats"
+  };
+}
+var topicRooms = {};     // 주제 → 등록된 방 목록
+var bankCache = {};      // 주제 → 마지막으로 받은 온라인 문제 (오프라인 대비 캐시)
+for (var tk in TOPICS) {
+  topicRooms[tk] = loadJSON(dbk(tk).ROOMS, []);
+  bankCache[tk] = loadJSON(dbk(tk).BANK, null);
+}
 var lock = new java.util.concurrent.atomic.AtomicBoolean(false);
 var schedulerThread = null;
 var lastTick = "없음";
 
+// 방의 주제 (등록 안 된 방이면 null)
+function topicOf(room) {
+  for (var t in topicRooms) if (topicRooms[t].indexOf(room) !== -1) return t;
+  return null;
+}
+function topicKey(word) {
+  if (!word) return null;
+  var w = String(word).toLowerCase().replace(/\s/g, "");
+  return TOPIC_ALIAS[w] || (TOPICS[w] ? w : null);
+}
+function topicNames() {
+  var o = [];
+  for (var t in TOPICS) o.push(TOPICS[t].name.replace("퀴즈", ""));
+  return o.join(" · ");
+}
+
 /* =========================================================
- * 스케줄러: 매시 정각 출제 + 미해결 문제 정답 공개
+ * 스케줄러: 주제별 출제 시각에 출제 + 미해결 문제 정답 공개
  * ========================================================= */
 function startScheduler() {
   stopScheduler();
@@ -459,79 +511,98 @@ function onStartCompile() { stopScheduler(); }
 
 function tick() {
   var now = new Date();
-  reloadBank(false);
-  for (var i = 0; i < quizRooms.length; i++) {
-    var room = quizRooms[i];
+  for (var t in TOPICS) tickTopic(t, now);
+}
+function tickTopic(t, now) {
+  var rooms = topicRooms[t], K = dbk(t);
+  if (!rooms.length) return;
+  reloadBank(t, false);
+  for (var i = 0; i < rooms.length; i++) {
+    var room = rooms[i];
     // 0) 해가 바뀌었으면 '올해의 퀴즈왕' 발표 + 점수 초기화
-    if (needsRollover(room, now, false)) withLock(function () { rollover(room, now, false); });
-    var act = getActive(room);
+    if (needsRollover(t, room, now, false)) withLock(function () { rollover(t, room, now, false); });
+    var act = getActive(t, room);
     // 1) 정답자 없이 시간이 지난 문제 → 정답 공개
     if (act && !act.solved && now.getTime() - act.at > CONFIG.REVEAL_AFTER_MIN * 60000) {
       withLock(function () {
-        var a = getActive(room);
-        if (a && !a.solved) { a.solved = true; setActive(room, a); Api.replyRoom(room, revealText(a)); logReveal(room, a); }
+        var a = getActive(t, room);
+        if (a && !a.solved) { a.solved = true; setActive(t, room, a); Api.replyRoom(room, revealText(t, a)); logReveal(t, room, a); }
       });
     }
   }
   // 2) 출제 시각이면 출제
-  var slot = currentSlot(now);
-  if (slot && String(DataBase.getDataBase(DB.POSTED)) !== slot) {
+  var slot = currentSlot(t, now);
+  if (slot && String(DataBase.getDataBase(K.POSTED)) !== slot) {
     withLock(function () {
-      if (String(DataBase.getDataBase(DB.POSTED)) === slot) return;
-      DataBase.setDataBase(DB.POSTED, slot);
-      for (var r = 0; r < quizRooms.length; r++) { postQuiz(quizRooms[r]); java.lang.Thread.sleep(1500); }
+      if (String(DataBase.getDataBase(K.POSTED)) === slot) return;
+      DataBase.setDataBase(K.POSTED, slot);
+      for (var r = 0; r < rooms.length; r++) { postQuiz(t, rooms[r]); java.lang.Thread.sleep(1500); }
     });
   }
 }
 
-// 지금이 출제 구간이면 "날짜-시" 키 반환
-function currentSlot(now) {
-  if (CONFIG.WEEKDAYS_ONLY && (now.getDay() === 0 || now.getDay() === 6)) return null;
-  if (CONFIG.QUIZ_HOURS.indexOf(now.getHours()) === -1) return null;
+// 지금이 그 주제의 출제 구간이면 "날짜-시" 키 반환
+function currentSlot(t, now) {
+  var T = TOPICS[t];
+  if (T.weekdaysOnly && (now.getDay() === 0 || now.getDay() === 6)) return null;
+  if (T.hours.indexOf(now.getHours()) === -1) return null;
   if (now.getMinutes() >= CONFIG.POST_WINDOW_MIN) return null;
   return ymd(now) + "-" + pad(now.getHours());
 }
 
-function postQuiz(room) {
-  var prev = getActive(room);
+function postQuiz(t, room, lv) {   // lv: 난이도 지정 출제(/퀴즈출제!...), 없으면 자동
+  var K = dbk(t);
+  var prev = getActive(t, room);
   if (prev && !prev.solved) {
-    prev.solved = true; setActive(room, prev);
-    Api.replyRoom(room, revealText(prev)); logReveal(room, prev);
+    prev.solved = true; setActive(t, room, prev);
+    Api.replyRoom(room, revealText(t, prev)); logReveal(t, room, prev);
     java.lang.Thread.sleep(1500);
   }
-  var q = pickQuiz();
-  var no = Number(DataBase.getDataBase(DB.COUNT) || 0) + 1;
-  DataBase.setDataBase(DB.COUNT, String(no));
+  var q = pickQuiz(t, lv);
+  if (!q) { Api.replyRoom(room, "⚠️ " + TOPICS[t].name + " 문제은행을 아직 불러오지 못했어요. 관리자는 /퀴즈새로고침 을 해 주세요."); return; }
+  var no = Number(DataBase.getDataBase(K.COUNT) || 0) + 1;
+  DataBase.setDataBase(K.COUNT, String(no));
   // 생성형 문제는 다시 만들 수 없으므로 문제 전체를 저장
-  setActive(room, { id: q.id, no: no, at: Date.now(), solved: false, tried: [], gq: q.gen ? q : null });
-  Api.replyRoom(room, quizText(q, no));
-  sheetLog({ action: "posted", id: String(q.id) });
+  setActive(t, room, { id: q.id, no: no, at: Date.now(), solved: false, tried: [], gq: q.gen ? q : null });
+  Api.replyRoom(room, quizText(t, q, no));
+  sheetLog(t, { action: "posted", id: String(q.id) });
 }
 
-// 아직 안 낸 문제 중 무작위 (모두 냈으면 처음부터)
-// 문제 선택: 일정 비율은 계산형 자동 생성, 나머지는 문제은행에서
+// 문제 선택: 일정 비율은 계산형 자동 생성(인사만), 나머지는 그 주제의 문제은행에서
 // - 문제은행은 한 바퀴 돌 때까지 중복 없음
 // - 바퀴가 바뀌어도 최근 RECENT_NO_REPEAT개는 제외
-function pickQuiz() {
-  var recent = loadJSON(DB.RECENT, []);
+function pickQuiz(t, lv) {
+  var K = dbk(t);
+  var recent = loadJSON(K.RECENT, []);
   var q = null;
-  if (Math.random() < CONFIG.GEN_RATIO) q = generateQuiz(recent);
+  if (!lv && TOPICS[t].genRatio > 0 && Math.random() < TOPICS[t].genRatio) q = generateQuiz(recent);
   if (!q) {
-    var bank = allQuizzes();
-    var used = loadJSON(DB.USED, []);
+    var bank = allQuizzes(t);
+    if (!bank.length) return null;
+    var used = loadJSON(K.USED, []);
+    // 최상 문제는 hardRatio 확률로만 출제 (최상 문제가 없으면 일반 출제)
+    var hardBank = filterPool(bank, function (x) { return x.lv === "최상"; });
+    if (lv) {
+      bank = filterPool(bank, function (x) { return x.lv === lv; });
+      if (!bank.length) return null;
+    } else if (hardBank.length && hardBank.length < bank.length)
+      bank = TOPICS[t].hardRatio > 0 && Math.random() < TOPICS[t].hardRatio ? hardBank : filterPool(bank, function (x) { return x.lv !== "최상"; });
     var pool = filterPool(bank, function (x) { return used.indexOf(String(x.id)) === -1 && recent.indexOf(String(x.id)) === -1; });
     if (!pool.length) {
-      used = [];
+      // 이 묶음(일반/최상)을 한 바퀴 다 돌았으면 이 묶음의 출제 기록만 비움
+      var inBank = {};
+      for (var bi = 0; bi < bank.length; bi++) inBank[String(bank[bi].id)] = true;
+      used = filterPool(used, function (id) { return !inBank[id]; });
       pool = filterPool(bank, function (x) { return recent.indexOf(String(x.id)) === -1; });
       if (!pool.length) pool = bank.slice();
     }
     q = mat(pool[Math.floor(Math.random() * pool.length)]);
     used.push(String(q.id));
-    saveJSON(DB.USED, used);
+    saveJSON(K.USED, used);
   }
   recent.push(String(q.gen ? q.genKey : q.id));
   while (recent.length > CONFIG.RECENT_NO_REPEAT) recent.shift();
-  saveJSON(DB.RECENT, recent);
+  saveJSON(K.RECENT, recent);
   return q;
 }
 function filterPool(arr, fn) { var o = []; for (var i = 0; i < arr.length; i++) if (fn(arr[i])) o.push(arr[i]); return o; }
@@ -547,36 +618,38 @@ function response(room, msg, sender, isGroupChat, replier, imageDB, packageName,
     kick();   // 절전으로 정각을 놓쳤으면 지금 따라잡기
 
     if (text.charAt(0) === "/") { command(room, text, sender, replier); return; }
-    if (quizRooms.indexOf(room) === -1) return;
+    var t = topicOf(room);
+    if (!t) return;
 
-    var act = getActive(room);
+    var act = getActive(t, room);
     if (!act || act.solved) return;
-    var q = quizOf(act);
+    var q = quizOf(t, act);
     if (!q) return;
 
     var res = judge(q, text);
     if (res === null) return;          // 답 시도로 보기 어려운 메시지 → 무시
 
     withLock(function () {
-      var a = getActive(room);
+      var a = getActive(t, room);
       if (!a || a.solved || a.id !== q.id) return;
       if (q.type === "ox") {
         if (a.tried.indexOf(sender) !== -1) return;     // O/X는 1인 1회
         a.tried.push(sender);
-        setActive(room, a);
+        setActive(t, room, a);
         if (!res) { replier.reply("❌ 땡! " + sender + "님은 이번 문제 기회를 다 썼어요."); return; }
       } else if (!res) {
         return;                                          // 오답은 조용히 무시
       }
       a.solved = true;
       a.winner = sender;
-      setActive(room, a);
-      var total = addScore(room, sender, CONFIG.POINTS);
-      sheetLog({ action: "log", result: "정답", room: room, no: a.no, id: String(q.id), question: q.q,
-        winner: sender, answer: text, points: CONFIG.POINTS });
+      setActive(t, room, a);
+      var pts = pointsOf(t, q);
+      var total = addScore(t, room, sender, pts);
+      sheetLog(t, { action: "log", result: "정답", room: room, no: a.no, id: String(q.id), question: q.q,
+        winner: sender, answer: text, points: pts });
       replier.reply(
         "⭕ 정답! " + q.ok + "\n" +
-        "🏅 " + sender + " +" + CONFIG.POINTS + "점 (누적 " + total + "점)\n\n" +
+        "🏅 " + sender + " +" + pts + "점 (누적 " + total + "점)\n\n" +
         "📖 해설\n" + q.exp + "\n" + q.law
       );
     });
@@ -588,20 +661,30 @@ function response(room, msg, sender, isGroupChat, replier, imageDB, packageName,
 function command(room, text, sender, replier) {
   var parts = text.split(/\s+/);
   var cmd = parts[0];
+  // /퀴즈출제 쉬움 · /퀴즈출제! 보통 · /퀴즈출제!! 어려움 · /퀴즈출제!!! 최상 (띄어 써도 인식)
+  var bang = 0, bm = cmd.match(/^\/퀴즈출제(!*)$/);
+  if (bm) {
+    bang = bm[1].length;
+    if (parts.length > 1 && /^!+$/.test(parts[1])) bang += parts[1].length;
+    cmd = "/퀴즈출제";
+    if (bang > 3) bang = 3;
+  }
   var act, q;
+  var t = topicOf(room) || DEFAULT_TOPIC;   // 등록 안 된 방의 조회 명령은 기본 주제로
+  var K = dbk(t), T = TOPICS[t];
 
   if (cmd === "/퀴즈") {                     // 현재 문제 다시 보기
-    act = getActive(room);
-    if (!act || act.solved) { replier.reply("지금 풀 문제가 없어요. 다음 정각에 출제됩니다!"); return; }
-    replier.reply(quizText(quizOf(act), act.no));
+    act = getActive(t, room);
+    if (!act || act.solved) { replier.reply("지금 풀 문제가 없어요. 다음 출제 시각을 기다려 주세요!"); return; }
+    replier.reply(quizText(t, quizOf(t, act), act.no));
   } else if (cmd === "/힌트") {
-    act = getActive(room);
+    act = getActive(t, room);
     if (!act || act.solved) return;
-    replier.reply("💡 힌트: " + quizOf(act).hint);
+    replier.reply("💡 힌트: " + quizOf(t, act).hint);
   } else if (cmd === "/퀴즈랭킹") {
-    replier.reply(rankingText(room));
+    replier.reply(rankingText(t, room));
   } else if (cmd === "/정답기록") {
-    var logs = loadJSON(DB.LOG, []), lines = [];
+    var logs = loadJSON(K.LOG, []), lines = [];
     for (var li = logs.length - 1; li >= 0 && lines.length < 10; li--) {
       if (logs[li][1] !== room) continue;
       var L = logs[li];
@@ -609,9 +692,9 @@ function command(room, text, sender, replier) {
     }
     replier.reply(lines.length ? "📒 최근 정답 기록\n" + lines.join("\n") : "아직 기록이 없어요.");
   } else if (cmd === "/명예의전당") {
-    replier.reply(hallText(room));
+    replier.reply(hallText(t, room));
   } else if (cmd === "/내점수") {
-    var s = loadJSON(DB.SCORE + room, {});
+    var s = loadJSON(K.SCORE + room, {});
     replier.reply(sender + "님 점수: " + (s[sender] || 0) + "점");
   } else if (cmd === "/내닉네임") {        // 관리자 등록용: 봇이 인식한 닉네임 그대로 표시
     replier.reply("봇이 인식한 닉네임:\n[" + sender + "]\n(대괄호 안 글자를 그대로 CONFIG.ADMINS에 넣으세요)");
@@ -619,43 +702,68 @@ function command(room, text, sender, replier) {
     var ADMIN_CMDS = ["/퀴즈등록", "/퀴즈해제", "/퀴즈출제", "/정답공개", "/퀴즈상태", "/퀴즈점수초기화", "/퀴즈새로고침", "/퀴즈기록저장"];
     if (ADMIN_CMDS.indexOf(cmd) !== -1) replier.reply("⚠️ 관리자만 쓸 수 있는 명령어예요.\n인식된 닉네임: [" + sender + "]");
     return;
-  } else if (cmd === "/퀴즈등록") {
-    if (quizRooms.indexOf(room) === -1) { quizRooms.push(room); saveJSON(DB.ROOMS, quizRooms); }
-    replier.reply("📝 인사퀴즈 방으로 등록했습니다. " + (CONFIG.WEEKDAYS_ONLY ? "평일 " : "매일 ") +
-      CONFIG.QUIZ_HOURS[0] + "시~" + CONFIG.QUIZ_HOURS[CONFIG.QUIZ_HOURS.length - 1] + "시 매시 정각에 출제합니다.");
+  } else if (cmd === "/퀴즈등록") {        // /퀴즈등록 (=인사) · /퀴즈등록 K리그
+    var nt = parts.length > 1 ? topicKey(parts.slice(1).join("")) : DEFAULT_TOPIC;
+    if (!nt) { replier.reply("주제를 알 수 없어요. 사용 가능: " + topicNames() + "\n예) /퀴즈등록 K리그"); return; }
+    // 한 방은 한 주제만: 다른 주제에 등록돼 있으면 빼기
+    for (var ot in topicRooms) {
+      var oi = topicRooms[ot].indexOf(room);
+      if (ot !== nt && oi !== -1) { topicRooms[ot].splice(oi, 1); saveJSON(dbk(ot).ROOMS, topicRooms[ot]); }
+    }
+    if (topicRooms[nt].indexOf(room) === -1) { topicRooms[nt].push(room); saveJSON(dbk(nt).ROOMS, topicRooms[nt]); }
+    var NT = TOPICS[nt];
+    replier.reply("📝 " + NT.name + " 방으로 등록했습니다. " + (NT.weekdaysOnly ? "평일 " : "매일 ") + hoursText(NT.hours) + " 정각에 출제합니다.");
+    if (!bankCache[nt] && !NT.builtin) new java.lang.Thread(new java.lang.Runnable({ run: function () { reloadBank(nt, true); } })).start();
   } else if (cmd === "/퀴즈해제") {
-    var i = quizRooms.indexOf(room);
-    if (i !== -1) { quizRooms.splice(i, 1); saveJSON(DB.ROOMS, quizRooms); }
-    replier.reply("인사퀴즈 출제를 해제했습니다.");
+    var hit = false;
+    for (var ht in topicRooms) {
+      var i = topicRooms[ht].indexOf(room);
+      if (i !== -1) { topicRooms[ht].splice(i, 1); saveJSON(dbk(ht).ROOMS, topicRooms[ht]); hit = true; }
+    }
+    replier.reply(hit ? T.name + " 출제를 해제했습니다." : "이 방은 등록되어 있지 않아요.");
   } else if (cmd === "/퀴즈출제") {            // 지금 바로 한 문제
-    withLock(function () { postQuiz(room); });
+    if (!topicOf(room)) { replier.reply("먼저 /퀴즈등록 [주제] 로 이 방을 등록해 주세요."); return; }
+    var want = ["쉬움", "보통", "어려움", "최상"][bang];
+    if (!filterPool(allQuizzes(t), function (x) { return x.lv === want; }).length) {
+      replier.reply("이 방 문제은행에는 '" + want + "' 문제가 없어요.\n/퀴즈출제 쉬움 · /퀴즈출제! 보통 · /퀴즈출제!! 어려움 · /퀴즈출제!!! 최상");
+      return;
+    }
+    withLock(function () { postQuiz(t, room, want); });
   } else if (cmd === "/정답공개") {
     withLock(function () {
-      var a = getActive(room);
+      var a = getActive(t, room);
       if (!a || a.solved) { replier.reply("공개할 문제가 없습니다."); return; }
-      a.solved = true; setActive(room, a); replier.reply(revealText(a)); logReveal(room, a);
+      a.solved = true; setActive(t, room, a); replier.reply(revealText(t, a)); logReveal(t, room, a);
     });
   } else if (cmd === "/퀴즈상태") {
-    act = getActive(room);
+    act = getActive(t, room);
+    var reg = [];
+    for (var st in topicRooms) reg.push(TOPICS[st].name + " " + topicRooms[st].length + "개");
     replier.reply(
-      "등록: " + (quizRooms.indexOf(room) !== -1 ? "O" : "X") + " (전체 " + quizRooms.length + "개 방)\n" +
-      "문제 은행: " + allQuizzes().length + "문제 (" + (sheetBank ? "온라인, 업데이트 " + (DataBase.getDataBase(DB.BANK_VER) || "-") : "기본 내장") + ") / 이번 회차 출제 " + loadJSON(DB.USED, []).length + "문제\n" +
-      "계산형 비율: " + Math.round(CONFIG.GEN_RATIO * 100) + "% · 최근 " + CONFIG.RECENT_NO_REPEAT + "문제 중복 제외\n" +
+      "이 방: " + (topicOf(room) ? T.name : "미등록") + " (전체 " + reg.join(", ") + ")\n" +
+      "출제: " + (T.weekdaysOnly ? "평일 " : "매일 ") + hoursText(T.hours) + "\n" +
+      "문제 은행: " + allQuizzes(t).length + "문제 (" + (bankCache[t] ? "온라인, 업데이트 " + (DataBase.getDataBase(K.BANK_VER) || "-") : (T.builtin ? "기본 내장" : "아직 못 받음")) + ") / 이번 회차 출제 " + loadJSON(K.USED, []).length + "문제\n" +
+      "계산형 비율: " + Math.round(T.genRatio * 100) + "% · 최근 " + CONFIG.RECENT_NO_REPEAT + "문제 중복 제외\n" +
       "현재 문제: " + (act ? "#" + act.no + (act.solved ? " (종료)" : " (진행 중)") : "없음") + "\n" +
-      "마지막 출제 슬롯: " + (DataBase.getDataBase(DB.POSTED) || "없음") + "\n" +
+      "마지막 출제 슬롯: " + (DataBase.getDataBase(K.POSTED) || "없음") + "\n" +
       "스케줄러: " + (schedulerThread != null && schedulerThread.isAlive() ? "동작 중" : "정지") + " (마지막 확인 " + lastTick + ")"
     );
   } else if (cmd === "/퀴즈새로고침") {
-    var n = reloadBank(true);
-    replier.reply(n >= 0 ? "📚 온라인 문제은행에서 " + n + "문제를 불러왔습니다. (업데이트 " + (DataBase.getDataBase(DB.BANK_VER) || "-") + ")"
-      : "⚠️ 문제은행을 불러오지 못했습니다. 기존 문제로 계속 출제합니다. (" + (DataBase.getDataBase(DB.BANK_AT + "/err") || "") + ")");
+    var n = reloadBank(t, true);
+    replier.reply(n >= 0 ? "📚 " + T.name + " 문제은행에서 " + n + "문제를 불러왔습니다. (업데이트 " + (DataBase.getDataBase(K.BANK_VER) || "-") + ")"
+      : "⚠️ " + T.name + " 문제은행을 불러오지 못했습니다. 기존 문제로 계속 출제합니다. (" + (DataBase.getDataBase(K.BANK_AT + "/err") || "") + ")");
   } else if (cmd === "/퀴즈기록저장") {
-    try { var cnt = exportStats(); replier.reply("💾 " + CONFIG.LOG_DIR + "/quiz_stats.csv 에 " + cnt + "문제 통계를 저장했습니다.\n(정답 이력은 같은 폴더 quiz_log.csv)"); }
+    try { var cnt = exportStats(t); replier.reply("💾 " + CONFIG.LOG_DIR + "/" + T.file + "_stats.csv 에 " + cnt + "문제 통계를 저장했습니다.\n(정답 이력은 같은 폴더 " + T.file + "_log.csv)"); }
     catch (e) { replier.reply("⚠️ 저장 실패: " + e); }
   } else if (cmd === "/퀴즈점수초기화") {
-    saveJSON(DB.SCORE + room, {});
+    saveJSON(K.SCORE + room, {});
     replier.reply("이 방의 퀴즈 점수를 초기화했습니다.");
   }
+}
+function hoursText(h) {
+  // 연속된 시각이면 "9시~18시 매시", 아니면 "12·18·21시"
+  for (var i = 1; i < h.length; i++) if (h[i] !== h[i - 1] + 1) return h.join("·") + "시";
+  return h[0] + "시~" + h[h.length - 1] + "시 매시";
 }
 
 /* =========================================================
@@ -703,28 +811,36 @@ function norm(s) { return String(s).toLowerCase().replace(/[\s.,!?~'"“”‘�
 /* =========================================================
  * 문구
  * ========================================================= */
-function quizText(q, no) {
+function quizText(t, q, no) {
   var how = q.type === "ox" ? "O 또는 X로 답하세요 (1인 1회)" :
             q.type === "num" ? "숫자로 답하세요" : "자유롭게 문장으로 답하세요";
-  return "📝 슈슈봇 인사퀴즈 #" + no + " [" + q.cat + "·" + q.lv + "]\n\n" +
+  var pts = pointsOf(t, q);
+  return (q.lv === "최상" ? "🔥 고난도 문제! 🔥\n" : "") +
+    "📝 " + TOPICS[t].bot + " " + TOPICS[t].name + " #" + no + " [" + q.cat + "·" + q.lv + "]\n\n" +
     q.q + "\n\n" +
     "✏️ " + how + "\n" +
-    "🏅 가장 먼저 맞히면 +" + CONFIG.POINTS + "점 · 힌트: /힌트";
+    "🏅 가장 먼저 맞히면 +" + pts + "점 · 힌트: /힌트";
 }
-function revealText(a) {
-  var q = quizOf(a);
+// 문제 점수: 주제의 난이도별 점수. 최상 O/X는 찍기로 맞힐 수 있어 어려움 점수로 낮춤
+function pointsOf(t, q) {
+  var lv = q.lv === "최상" && q.type === "ox" ? "어려움" : q.lv;
+  var p = TOPICS[t].points || {};
+  return p[lv] || CONFIG.POINTS;
+}
+function revealText(t, a) {
+  var q = quizOf(t, a);
   return "⏰ 퀴즈 #" + a.no + " 정답 공개 (정답자 없음)\n" +
     "정답: " + q.ok + "\n\n📖 해설\n" + q.exp + "\n" + q.law;
 }
 /* =========================================================
  * 온라인 문제은행 (GitHub)
  * ========================================================= */
-var sheetBank = loadJSON(DB.BANK, null);   // 마지막으로 받은 온라인 문제 (오프라인 대비 캐시)
-
-// 온라인 문제 + 연도 자동 갱신 문제(dyn). 온라인을 못 받으면 기본 내장 문제
-function allQuizzes() {
-  if (!sheetBank || !sheetBank.length) return QUIZ;
-  var out = sheetBank.slice(), ids = {};
+// 온라인 문제 + 연도 자동 갱신 문제(dyn, 내장 문제를 쓰는 주제만). 온라인을 못 받으면 기본 내장 문제(없으면 빈 목록)
+function allQuizzes(t) {
+  var cached = bankCache[t];
+  if (!TOPICS[t].builtin) return cached && cached.length ? cached : [];
+  if (!cached || !cached.length) return QUIZ;
+  var out = cached.slice(), ids = {};
   for (var i = 0; i < out.length; i++) ids[String(out[i].id)] = true;
   for (var j = 0; j < QUIZ.length; j++) {
     if (QUIZ[j].dyn) {
@@ -737,13 +853,14 @@ function allQuizzes() {
 }
 
 // 반환: 불러온 문제 수, 실패 시 -1, 건너뜀 -2
-function reloadBank(force) {
-  if (!CONFIG.BANK_URL) return -2;
-  var last = Number(DataBase.getDataBase(DB.BANK_AT) || 0);
+function reloadBank(t, force) {
+  var K = dbk(t), url = TOPICS[t].bankUrl;
+  if (!url) return -2;
+  var last = Number(DataBase.getDataBase(K.BANK_AT) || 0);
   if (!force && Date.now() - last < CONFIG.BANK_RELOAD_MIN * 60000) return -2;
-  DataBase.setDataBase(DB.BANK_AT, String(Date.now()));    // 실패해도 주기 동안은 재시도 안 함
+  DataBase.setDataBase(K.BANK_AT, String(Date.now()));    // 실패해도 주기 동안은 재시도 안 함
   try {
-    var body = String(org.jsoup.Jsoup.connect(CONFIG.BANK_URL + "?t=" + Date.now())
+    var body = String(org.jsoup.Jsoup.connect(url + "?t=" + Date.now())
       .ignoreContentType(true).followRedirects(true).timeout(20000).maxBodySize(0).execute().body());
     var res = JSON.parse(body);
     var list = [];
@@ -754,13 +871,13 @@ function reloadBank(force) {
       if (q) list.push(q);
     }
     if (!list.length) throw new Error("사용 가능한 문제 0개");
-    sheetBank = list;
-    saveJSON(DB.BANK, list);
-    DataBase.setDataBase(DB.BANK_VER, String(res.updated || ""));
+    bankCache[t] = list;
+    saveJSON(K.BANK, list);
+    DataBase.setDataBase(K.BANK_VER, String(res.updated || ""));
     return list.length;
   } catch (e) {
-    DataBase.setDataBase(DB.BANK_AT + "/err", String(e).substring(0, 120));
-    logError("문제은행 로드", e);
+    DataBase.setDataBase(K.BANK_AT + "/err", String(e).substring(0, 120));
+    logError("문제은행 로드(" + t + ")", e);
     return -1;
   }
 }
@@ -804,31 +921,32 @@ function splitList(s) {
 
 /* =========================================================
  * 정답 기록 (폰에 저장)
- *  - quiz_log.csv  : 출제·정답 이력 (엑셀로 열기)
+ *  - {주제}_log.csv : 출제·정답 이력 (인사 quiz_log.csv, K리그 kleague_log.csv)
  *  - 앱 DB         : 최근 기록(/정답기록), 문제별 통계(출제수·정답수·최근 정답자·답변)
  * ========================================================= */
-function sheetLog(obj) {
+function sheetLog(t, obj) {
   try {
+    var K = dbk(t), F = TOPICS[t].file;
     obj.at = stamp(new Date());
-    var stats = loadJSON(DB.STATS, {});
+    var stats = loadJSON(K.STATS, {});
     var st = stats[obj.id] || { posted: 0, solved: 0, lastWinner: "", lastAnswer: "", lastAt: "" };
     if (obj.action === "posted") {
       st.posted++;
     } else {
       if (obj.result === "정답") { st.solved++; st.lastWinner = obj.winner; st.lastAnswer = obj.answer; st.lastAt = obj.at; }
-      var logs = loadJSON(DB.LOG, []);
+      var logs = loadJSON(K.LOG, []);
       logs.push([obj.at, obj.room, obj.no, obj.id, obj.question, obj.result, obj.winner, obj.answer, obj.points]);
       while (logs.length > CONFIG.LOG_KEEP) logs.shift();
-      saveJSON(DB.LOG, logs);
-      appendCsv("quiz_log.csv", ["일시", "방", "회차", "문제ID", "문제", "결과", "정답자", "정답자 답변", "점수"],
+      saveJSON(K.LOG, logs);
+      appendCsv(F + "_log.csv", ["일시", "방", "회차", "문제ID", "문제", "결과", "정답자", "정답자 답변", "점수"],
         [obj.at, obj.room, obj.no, obj.id, obj.question, obj.result, obj.winner, obj.answer, obj.points]);
     }
-    if (String(obj.id).indexOf("G-") !== 0) { stats[obj.id] = st; saveJSON(DB.STATS, stats); }
+    if (String(obj.id).indexOf("G-") !== 0) { stats[obj.id] = st; saveJSON(K.STATS, stats); }
   } catch (e) { logError("기록", e); }
 }
-function logReveal(room, a) {
-  var q = quizOf(a);
-  sheetLog({ action: "log", result: "정답자 없음", room: room, no: a.no, id: String(a.id), question: q ? q.q : "",
+function logReveal(t, room, a) {
+  var q = quizOf(t, a);
+  sheetLog(t, { action: "log", result: "정답자 없음", room: room, no: a.no, id: String(a.id), question: q ? q.q : "",
     winner: "", answer: "", points: 0 });
 }
 
@@ -845,9 +963,9 @@ function appendCsv(name, header, row) {
     w.close();
   } catch (e) { logError("CSV 저장", e); }
 }
-// 문제은행 + 문제별 통계를 quiz_stats.csv로 저장 (덮어쓰기)
-function exportStats() {
-  var stats = loadJSON(DB.STATS, {}), bank = allQuizzes();
+// 문제은행 + 문제별 통계를 {주제}_stats.csv로 저장 (덮어쓰기)
+function exportStats(t) {
+  var stats = loadJSON(dbk(t).STATS, {}), bank = allQuizzes(t);
   var lines = [["id", "분야", "난이도", "문제", "출제수", "정답수", "정답률", "최근정답자", "최근정답답변", "최근정답일시"]];
   for (var i = 0; i < bank.length; i++) {
     var q = mat(bank[i]), st = stats[String(q.id)] || { posted: 0, solved: 0 };
@@ -856,7 +974,7 @@ function exportStats() {
   }
   var dir = new java.io.File(CONFIG.LOG_DIR);
   if (!dir.exists()) dir.mkdirs();
-  var w = new java.io.OutputStreamWriter(new java.io.FileOutputStream(new java.io.File(dir, "quiz_stats.csv"), false), "UTF-8");
+  var w = new java.io.OutputStreamWriter(new java.io.FileOutputStream(new java.io.File(dir, TOPICS[t].file + "_stats.csv"), false), "UTF-8");
   w.write("\uFEFF");
   for (var j = 0; j < lines.length; j++) w.write(lines[j].map(csvCell).join(",") + "\r\n");
   w.close();
@@ -994,30 +1112,32 @@ function parseNums(text) {
  * 연간 초기화 · 올해의 퀴즈왕
  * ========================================================= */
 // 점수가 속한 연도 (처음 실행 시 올해로 기록)
-function scoreYear(room, now) {
-  var y = DataBase.getDataBase(DB.SCORE_YEAR + room);
-  if (y == null || y === "") { DataBase.setDataBase(DB.SCORE_YEAR + room, String(now.getFullYear())); return now.getFullYear(); }
+function scoreYear(t, room, now) {
+  var K = dbk(t);
+  var y = DataBase.getDataBase(K.SCORE_YEAR + room);
+  if (y == null || y === "") { DataBase.setDataBase(K.SCORE_YEAR + room, String(now.getFullYear())); return now.getFullYear(); }
   return Number(y);
 }
 // force=false: 발표 시각 이후에만 / force=true: 시각 무관 (정답 처리 직전 안전장치)
-function needsRollover(room, now, force) {
+function needsRollover(t, room, now, force) {
   if (!CONFIG.YEARLY_RESET) return false;
-  if (scoreYear(room, now) >= now.getFullYear()) return false;
+  if (scoreYear(t, room, now) >= now.getFullYear()) return false;
   return force || now.getHours() >= CONFIG.ANNOUNCE_HOUR;
 }
 // 호출하는 쪽에서 lock을 잡은 상태여야 함
-function rollover(room, now, force) {
-  if (!needsRollover(room, now, force)) return;
-  var year = scoreYear(room, now);
-  var s = loadJSON(DB.SCORE + room, {});
+function rollover(t, room, now, force) {
+  if (!needsRollover(t, room, now, force)) return;
+  var K = dbk(t);
+  var year = scoreYear(t, room, now);
+  var s = loadJSON(K.SCORE + room, {});
   var arr = sortScores(s);
   // 명예의 전당 기록
-  var hall = loadJSON(DB.HALL + room, []);
+  var hall = loadJSON(K.HALL + room, []);
   if (arr.length) hall.push({ year: year, top: arr.slice(0, 3) });
-  saveJSON(DB.HALL + room, hall);
+  saveJSON(K.HALL + room, hall);
   // 초기화
-  saveJSON(DB.SCORE + room, {});
-  DataBase.setDataBase(DB.SCORE_YEAR + room, String(now.getFullYear()));
+  saveJSON(K.SCORE + room, {});
+  DataBase.setDataBase(K.SCORE_YEAR + room, String(now.getFullYear()));
   // 발표
   var msg;
   if (!arr.length) {
@@ -1025,7 +1145,7 @@ function rollover(room, now, force) {
   } else {
     var medal = ["🥇", "🥈", "🥉"], lines = [];
     for (var i = 0; i < arr.length && i < 3; i++) lines.push(medal[i] + " " + arr[i][0] + " — " + arr[i][1] + "점");
-    msg = "🏆 " + year + " 올해의 인사퀴즈왕 🏆\n\n" +
+    msg = "🏆 " + year + " 올해의 " + TOPICS[t].name + "왕 🏆\n\n" +
       "👑 " + arr[0][0] + "님 (" + arr[0][1] + "점)\n\n" +
       lines.join("\n") + "\n\n" +
       "한 해 동안 퀴즈에 참여해 주신 모든 분께 감사드립니다!\n" +
@@ -1039,8 +1159,8 @@ function sortScores(s) {
   arr.sort(function (x, y) { return y[1] - x[1]; });
   return arr;
 }
-function hallText(room) {
-  var hall = loadJSON(DB.HALL + room, []);
+function hallText(t, room) {
+  var hall = loadJSON(dbk(t).HALL + room, []);
   if (!hall.length) return "🏛 명예의 전당이 아직 비어 있어요. 첫 퀴즈왕은 연말에 탄생합니다!";
   var lines = [];
   for (var i = hall.length - 1; i >= 0; i--) {
@@ -1048,11 +1168,11 @@ function hallText(room) {
     lines.push(h.year + "년 👑 " + h.top[0][0] + " (" + h.top[0][1] + "점)" +
       (h.top[1] ? " · 2위 " + h.top[1][0] : "") + (h.top[2] ? " · 3위 " + h.top[2][0] : ""));
   }
-  return "🏛 인사퀴즈 명예의 전당\n" + lines.join("\n");
+  return "🏛 " + TOPICS[t].name + " 명예의 전당\n" + lines.join("\n");
 }
 
-function rankingText(room) {
-  var s = loadJSON(DB.SCORE + room, {});
+function rankingText(t, room) {
+  var s = loadJSON(dbk(t).SCORE + room, {});
   var arr = [];
   for (var k in s) arr.push([k, s[k]]);
   if (!arr.length) return "아직 점수가 없어요. 퀴즈를 맞혀 보세요!";
@@ -1060,16 +1180,20 @@ function rankingText(room) {
   var medal = ["🥇", "🥈", "🥉"];
   var lines = [];
   for (var i = 0; i < arr.length && i < 10; i++) lines.push((medal[i] || (i + 1) + ".") + " " + arr[i][0] + " — " + arr[i][1] + "점");
-  return "🏆 " + scoreYear(room, new Date()) + " 인사퀴즈 랭킹 TOP" + lines.length + "\n" + lines.join("\n");
+  return "🏆 " + scoreYear(t, room, new Date()) + " " + TOPICS[t].name + " 랭킹 TOP" + lines.length + "\n" + lines.join("\n");
 }
 
 /* =========================================================
  * 유틸
  * ========================================================= */
 function kick() {
-  var now = new Date();
-  var slot = currentSlot(now);
-  if (!slot || String(DataBase.getDataBase(DB.POSTED)) === slot) return;
+  var now = new Date(), due = false;
+  for (var t in TOPICS) {
+    if (!topicRooms[t].length) continue;
+    var slot = currentSlot(t, now);
+    if (slot && String(DataBase.getDataBase(dbk(t).POSTED)) !== slot) { due = true; break; }
+  }
+  if (!due) return;
   new java.lang.Thread(new java.lang.Runnable({ run: function () { try { tick(); } catch (e) { logError("kick", e); } } })).start();
 }
 function withLock(fn) {
@@ -1077,12 +1201,12 @@ function withLock(fn) {
   while (!lock.compareAndSet(false, true)) { java.lang.Thread.sleep(50); if (++spins > 200) return; }
   try { fn(); } finally { lock.set(false); }
 }
-function findQuiz(id) {
-  var bank = allQuizzes();
+function findQuiz(t, id) {
+  var bank = allQuizzes(t);
   for (var i = 0; i < bank.length; i++) if (String(bank[i].id) === String(id)) return mat(bank[i]);
   return null;
 }
-function quizOf(act) { return act.gq ? act.gq : findQuiz(act.id); }
+function quizOf(t, act) { return act.gq ? act.gq : findQuiz(t, act.id); }
 // 연도에 따라 바뀌는 문제(dyn)를 현재 시점 기준으로 완성
 function mat(q) {
   if (!q.dyn) return q;
@@ -1092,13 +1216,13 @@ function mat(q) {
   return o;
 }
 function comma(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
-function getActive(room) { return loadJSON(DB.ACTIVE + room, null); }
-function setActive(room, a) { saveJSON(DB.ACTIVE + room, a); }
-function addScore(room, name, pt) {
-  rollover(room, new Date(), true);   // 새해 첫 정답이 발표보다 먼저 나와도 작년 점수와 섞이지 않게
-  var s = loadJSON(DB.SCORE + room, {});
+function getActive(t, room) { return loadJSON(dbk(t).ACTIVE + room, null); }
+function setActive(t, room, a) { saveJSON(dbk(t).ACTIVE + room, a); }
+function addScore(t, room, name, pt) {
+  rollover(t, room, new Date(), true);   // 새해 첫 정답이 발표보다 먼저 나와도 작년 점수와 섞이지 않게
+  var s = loadJSON(dbk(t).SCORE + room, {});
   s[name] = (s[name] || 0) + pt;
-  saveJSON(DB.SCORE + room, s);
+  saveJSON(dbk(t).SCORE + room, s);
   return s[name];
 }
 function isAdmin(s) { return !CONFIG.ADMINS.length || CONFIG.ADMINS.indexOf(s) !== -1; }
